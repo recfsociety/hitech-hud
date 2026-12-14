@@ -1,0 +1,9 @@
+# Nunca suba senhas, chaves ou dados coletados
+.env
+*.key
+*.pem
+config.local*
+servidor/dados/
+hud-dados/
+*.jsonl
+.DS_Store

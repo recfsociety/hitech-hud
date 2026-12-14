@@ -1,0 +1,210 @@
+// HiTech HUD — ícones das pastas da Mesa com o TAMANHO no centro
+// Uso:   osascript -l JavaScript pastas.jxa          (aplica/atualiza)
+//        osascript -l JavaScript pastas.jxa --reset  (volta os ícones originais)
+ObjC.import("AppKit");
+
+const PALETAS = {
+  cyber:       ["#00e5ff", "#ff2bd6", "#0b1c2e", "#05070f"],
+  matrix:      ["#00ff41", "#b6ff6b", "#03160a", "#000502"],
+  synthwave:   ["#ff5ecd", "#ffb347", "#3a0c55", "#14041f"],
+  stark:       ["#ffcc33", "#ff4d3d", "#3a0606", "#120300"],
+  bladerunner: ["#ff9f1c", "#2ec4ff", "#2a1400", "#0c0600"],
+  tron:        ["#6fe3ff", "#ff9a1f", "#021018", "#000408"],
+  glass:       ["#0a84ff", "#bf5af2", "#3a3a46", "#1c1c22"],
+  minimal:     ["#f5f5f7", "#8e8e93", "#2a2a2e", "#121214"],
+  vaporwave:   ["#7ef9ff", "#ff9ff3", "#3a2a70", "#1a1238"],
+  aurora:      ["#50ffbe", "#b388ff", "#0c2e36", "#140a24"],
+};
+
+const app = Application.currentApplication();
+app.includeStandardAdditions = true;
+const HOME = $.NSHomeDirectory().js;
+const CACHE = HOME + "/.hitech-hud-folders.json";
+
+const lerArquivo = (p) => { const s = $.NSString.stringWithContentsOfFileEncodingError(p, $.NSUTF8StringEncoding, null); return s.isNil() ? "" : s.js; };
+const gravarArquivo = (p, txt) => $(txt).writeToFileAtomicallyEncodingError(p, true, $.NSUTF8StringEncoding, null);
+
+const hex = (h, a = 1) => {
+  const n = parseInt(h.slice(1), 16);
+  return $.NSColor.colorWithSRGBRedGreenBlueAlpha(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, a);
+};
+
+const formatar = (kb) => {
+  const b = kb * 1024, br = (v, d) => v.toFixed(d).replace(".", ",");
+  if (b >= 1e12) return br(b / 1e12, 1) + " TB";
+  if (b >= 1e9) return br(b / 1e9, b >= 1e11 ? 0 : 1) + " GB";
+  if (b >= 1e6) return br(b / 1e6, b >= 1e7 ? 0 : 1) + " MB";
+  return Math.max(0, Math.round(b / 1e3)) + " KB";
+};
+
+const listarPastas = () => {
+  const cmd = `find "$HOME/Desktop" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name '*.app' -exec sh -c 'for d do s=$(du -sk "$d" 2>/dev/null | cut -f1); n=$(ls -A "$d" 2>/dev/null | grep -cv "^Icon"); printf "%s\\t%s\\t%s\\n" "$s" "$n" "$d"; done' _ {} +`;
+  const out = app.doShellScript(cmd);
+  return out.split(/[\r\n]+/).filter(Boolean).map((l) => {
+    const [s, n, ...p] = l.split("\t");
+    return { kb: parseInt(s, 10) || 0, itens: parseInt(n, 10) || 0, path: p.join("\t") };
+  });
+};
+
+// ---------- ferramentas de desenho ----------
+const rr = (x, y, w, h, r) => $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(x, y, w, h), r, r);
+const poly = (pts) => { const p = $.NSBezierPath.bezierPath; p.moveToPoint($.NSMakePoint(pts[0][0], pts[0][1])); for (let i = 1; i < pts.length; i++) p.lineToPoint($.NSMakePoint(pts[i][0], pts[i][1])); p.closePath; return p; };
+const fill = (p, c) => { c.setFill; p.fill; };
+const stroke = (p, c, w) => { c.setStroke; p.setLineWidth(w); p.stroke; };
+const gradFill = (p, c1, c2, ang) => $.NSGradient.alloc.initWithStartingColorEndingColor(c1, c2).drawInBezierPathAngle(p, ang);
+const fonte = (nome, tam, negrito) => {
+  if (nome) { const f = $.NSFont.fontWithNameSize(nome, tam); if (!f.isNil()) return f; }
+  return negrito ? $.NSFont.boldSystemFontOfSize(tam) : $.NSFont.systemFontOfSize(tam);
+};
+const escrever = (txt, o) => {
+  const s = $.NSString.alloc.initWithString(txt);
+  let tam = o.size, attrs, m;
+  const mk = (t, c) => $.NSDictionary.dictionaryWithObjectsForKeys($([fonte(o.font, t, o.bold !== false), c]), $(["NSFont", "NSColor"]));
+  do { attrs = mk(tam, o.color); m = s.sizeWithAttributes(attrs); if (m.width <= (o.maxW || 200)) break; tam -= 2; } while (tam > 12);
+  const x = o.left != null ? o.left : (o.cx || 128) - m.width / 2;
+  (o.offsets || []).forEach(([dx, c]) => s.drawAtPointWithAttributes($.NSMakePoint(x + dx, o.y), mk(tam, c)));
+  $.NSGraphicsContext.saveGraphicsState;
+  if (o.glow) { const sh = $.NSShadow.alloc.init; sh.setShadowColor(o.glow); sh.setShadowBlurRadius(o.glowR || 14); sh.setShadowOffset($.NSMakeSize(0, 0)); sh.set; }
+  s.drawAtPointWithAttributes($.NSMakePoint(x, o.y), attrs);
+  $.NSGraphicsContext.restoreGraphicsState;
+};
+const corTamanho = (bytes, base) => (bytes > 20e9 ? "#ff3b5c" : bytes > 1e9 ? "#ffb020" : base);
+
+// ---------- um estilo de ícone para cada modelo do painel ----------
+const ESTILOS = {
+  hitech: ({ texto, sub, frac, bytes, pal }) => {
+    const [A1, A2, BG1, BG2] = pal;
+    const aba = rr(26, 172, 96, 40, 10); fill(aba, hex(BG1)); stroke(aba, hex(A1, 0.7), 3);
+    const corpo = rr(14, 28, 228, 164, 20); gradFill(corpo, hex(BG2), hex(BG1), 90);
+    stroke(corpo, hex(A1, 0.22), 12); stroke(corpo, hex(A1), 4);
+    const l = poly([[34, 175], [222, 175], [222, 177], [34, 177]]); fill(l, hex(A2, 0.8));
+    escrever(texto, { size: 50, color: hex("#ffffff"), glow: hex(A1, 0.95), y: 98 });
+    escrever(sub, { size: 19, bold: false, color: hex(A2), y: 72 });
+    fill(rr(40, 46, 176, 9, 4), hex("#ffffff", 0.12));
+    fill(rr(40, 46, Math.max(9, 176 * frac), 9, 4), hex(corTamanho(bytes, A1)));
+  },
+  armadura: ({ texto, sub, frac, bytes }) => {
+    const G = "#ffc94a", R = "#ff3d2e";
+    const aba = poly([[26, 170], [108, 170], [120, 208], [38, 208]]); fill(aba, hex("#3a0806")); stroke(aba, hex(G), 3);
+    const corpo = poly([[14, 48], [34, 28], [242, 28], [242, 172], [222, 192], [14, 192]]);
+    gradFill(corpo, hex("#1e0602"), hex("#5a0c08"), 90); stroke(corpo, hex(R, 0.3), 12); stroke(corpo, hex(G), 3);
+    [[24, 182, 1, -1], [232, 38, -1, 1]].forEach(([x, y, sx, sy]) => { fill(poly([[x, y], [x + 22 * sx, y], [x + 22 * sx, y + 3 * sy], [x, y + 3 * sy]]), hex(R)); fill(poly([[x, y], [x + 3 * sx, y], [x + 3 * sx, y + 22 * sy], [x, y + 22 * sy]]), hex(R)); });
+    escrever(texto, { font: "Futura-Bold", size: 46, color: hex(G), glow: hex(R, 0.95), y: 100 });
+    escrever(sub.toUpperCase(), { font: "Futura-Medium", size: 15, bold: false, color: hex("#ffe2aa"), y: 76 });
+    const n = 14, on = Math.max(1, Math.round(frac * n)), cor = bytes > 20e9 ? R : G;
+    for (let i = 0; i < n; i++) { const x = 42 + i * 12.4; fill(poly([[x, 46], [x + 9, 46], [x + 12, 58], [x + 3, 58]]), i < on ? hex(cor) : hex(G, 0.15)); }
+  },
+  ciborgue: ({ texto, sub, frac }) => {
+    const A = "#3cffd0", B = "#b388ff";
+    const aba = rr(26, 172, 96, 40, 14); fill(aba, hex("#0a2a2c")); stroke(aba, hex(A, 0.8), 2.5);
+    const corpo = rr(14, 28, 228, 164, 28); gradFill(corpo, hex("#041218"), hex("#0e3a3a"), 90);
+    $.NSGraphicsContext.saveGraphicsState; corpo.addClip;
+    for (let yy = 30; yy < 190; yy += 26) for (let xx = (yy / 26) % 2 ? 2 : 17; xx < 250; xx += 30) {
+      const h = poly([[xx, yy], [xx + 8, yy - 7], [xx + 18, yy - 7], [xx + 26, yy], [xx + 18, yy + 7], [xx + 8, yy + 7]]); stroke(h, hex(A, 0.1), 1);
+    }
+    $.NSGraphicsContext.restoreGraphicsState;
+    stroke(corpo, hex(A, 0.25), 10); stroke(corpo, hex(A), 3);
+    const ecg = $.NSBezierPath.bezierPath; const pts = [[30, 168], [92, 168], [100, 174], [108, 160], [118, 186], [128, 152], [138, 168], [226, 168]];
+    ecg.moveToPoint($.NSMakePoint(pts[0][0], pts[0][1])); pts.slice(1).forEach(([x, y]) => ecg.lineToPoint($.NSMakePoint(x, y))); stroke(ecg, hex(A), 2);
+    escrever(texto, { size: 46, color: hex("#e8fffa"), glow: hex(A, 0.95), y: 94 });
+    escrever(sub, { size: 17, bold: false, color: hex(B), y: 70 });
+    fill(rr(40, 46, 176, 8, 4), hex(A, 0.15));
+    gradFill(rr(40, 46, Math.max(8, 176 * frac), 8, 4), hex(B), hex(A), 0);
+  },
+  cyberpunk: ({ texto, sub, frac, bytes }) => {
+    const Y = "#fcee0a", K = "#0a0a0f";
+    const aba = poly([[26, 170], [120, 170], [120, 200], [108, 212], [26, 212]]); fill(aba, hex(K));
+    $.NSGraphicsContext.saveGraphicsState; aba.addClip;
+    for (let x = 0; x < 140; x += 16) fill(poly([[x, 170], [x + 8, 170], [x + 50, 212], [x + 42, 212]]), hex(Y));
+    $.NSGraphicsContext.restoreGraphicsState; stroke(aba, hex(Y), 2);
+    const corpo = poly([[14, 28], [214, 28], [242, 56], [242, 192], [14, 192]]); fill(corpo, hex(Y));
+    escrever("// DATA", { font: "Menlo-Bold", size: 12, color: hex(K), left: 28, y: 170 });
+    escrever(texto, { font: "Impact", size: 54, bold: false, color: hex(K), offsets: [[3, hex("#ff003c")], [-3, hex("#02d7f2")]], y: 92 });
+    escrever(sub.toUpperCase(), { font: "Menlo-Bold", size: 14, color: hex(K), y: 74 });
+    const n = 12, on = Math.max(1, Math.round(frac * n));
+    for (let i = 0; i < n; i++) fill($.NSBezierPath.bezierPathWithRect($.NSMakeRect(36 + i * 14, 44, 11, 14)), i < on ? hex(bytes > 20e9 ? "#ff003c" : K) : hex(K, 0.18));
+  },
+  carro: ({ texto, sub, frac }) => {
+    const aba = rr(26, 172, 96, 40, 10); fill(aba, hex("#22262e")); stroke(aba, hex("#5a606b"), 2);
+    const corpo = rr(14, 28, 228, 164, 22); gradFill(corpo, hex("#07080b"), hex("#1f242c"), 90);
+    stroke(corpo, hex("#3a3f48"), 5); stroke(rr(20, 34, 216, 152, 18), hex("#c8ccd4", 0.25), 1);
+    const cx = 128, cy = 118, r = 62, a0 = 210, a1 = -30, ang = a0 - (a0 - a1) * frac;
+    const trilho = $.NSBezierPath.bezierPath; trilho.appendBezierPathWithArcWithCenterRadiusStartAngleEndAngleClockwise($.NSMakePoint(cx, cy), r, a0, a1, true); stroke(trilho, hex("#ffffff", 0.12), 6);
+    const arco = $.NSBezierPath.bezierPath; arco.appendBezierPathWithArcWithCenterRadiusStartAngleEndAngleClockwise($.NSMakePoint(cx, cy), r, a0, ang, true);
+    $.NSGraphicsContext.saveGraphicsState; const sh = $.NSShadow.alloc.init; sh.setShadowColor(hex("#3db4ff")); sh.setShadowBlurRadius(8); sh.setShadowOffset($.NSMakeSize(0, 0)); sh.set; stroke(arco, hex("#3db4ff"), 6); $.NSGraphicsContext.restoreGraphicsState;
+    for (let i = 0; i <= 10; i++) {
+      const a = ((a0 - (a0 - a1) * (i / 10)) * Math.PI) / 180, r1 = r - 10, r2 = r - (i % 5 ? 16 : 22);
+      const t = $.NSBezierPath.bezierPath; t.moveToPoint($.NSMakePoint(cx + r1 * Math.cos(a), cy + r1 * Math.sin(a))); t.lineToPoint($.NSMakePoint(cx + r2 * Math.cos(a), cy + r2 * Math.sin(a)));
+      stroke(t, hex(i >= 8 ? "#ff2a1f" : "#f4f4f4"), i % 5 ? 1.5 : 3);
+    }
+    const ar = (ang * Math.PI) / 180, ag = $.NSBezierPath.bezierPath;
+    ag.moveToPoint($.NSMakePoint(cx - 10 * Math.cos(ar), cy - 10 * Math.sin(ar))); ag.lineToPoint($.NSMakePoint(cx + (r - 14) * Math.cos(ar), cy + (r - 14) * Math.sin(ar)));
+    ag.setLineCapStyle(1); stroke(ag, hex("#ff2a1f"), 4);
+    fill($.NSBezierPath.bezierPathWithOvalInRect($.NSMakeRect(cx - 8, cy - 8, 16, 16)), hex("#2a2e36"));
+    escrever(texto, { size: 30, color: hex("#f4f4f4"), y: 56 });
+    escrever(sub, { size: 14, bold: false, color: hex("#8a8f98"), y: 38 });
+  },
+  terminal: ({ texto, sub, frac }) => {
+    const G = "#33ff66", GD = "#1a9e3f";
+    const aba = rr(26, 172, 96, 40, 8); fill(aba, hex("#0b1f10")); stroke(aba, hex(GD), 2);
+    const corpo = rr(14, 28, 228, 164, 12); fill(corpo, hex("#020804")); stroke(corpo, hex(GD), 3);
+    fill(rr(16, 166, 224, 24, 10), hex("#14281a"));
+    [["#ff5f56", 30], ["#ffbd2e", 46], ["#27c93f", 62]].forEach(([c, x]) => fill($.NSBezierPath.bezierPathWithOvalInRect($.NSMakeRect(x, 172, 11, 11)), hex(c)));
+    escrever("~/mesa", { font: "Menlo", size: 12, bold: false, color: hex(GD), left: 82, y: 171 });
+    escrever("$ du -sh", { font: "Menlo", size: 13, bold: false, color: hex(GD), left: 28, y: 140 });
+    escrever(texto, { font: "Menlo-Bold", size: 38, color: hex(G), glow: hex(G, 0.8), glowR: 8, y: 96 });
+    escrever(sub, { font: "Menlo", size: 14, bold: false, color: hex(GD), y: 76 });
+    const n = 16, on = Math.round(frac * n);
+    escrever("[" + "|".repeat(on) + " ".repeat(n - on) + "]", { font: "Menlo-Bold", size: 17, color: hex(G), y: 44 });
+  },
+  retro: ({ texto, sub, frac, bytes }) => {
+    const aba = rr(26, 172, 96, 36, 6); fill(aba, hex("#d8d2c4")); stroke(aba, hex("#7d786d"), 1.5);
+    const corpo = rr(14, 28, 228, 164, 8); fill(corpo, hex("#e6e1d6")); stroke(corpo, hex("#3a2f63"), 2);
+    fill(poly([[17, 31], [239, 31], [239, 33], [17, 33]]), hex("#7d786d"));
+    const barra = rr(17, 160, 222, 29, 7); gradFill(barra, hex("#6d5bd0"), hex("#20a5a5"), 0);
+    escrever(sub, { font: "Tahoma-Bold", size: 14, color: hex("#ffffff"), left: 26, y: 166, maxW: 150 });
+    [196, 214].forEach((x, i) => { const b = rr(x, 165, 16, 17, 4); gradFill(b, hex(i ? "#d9431f" : "#5a47c0"), hex(i ? "#ff9a7a" : "#a99cf0"), 90); stroke(b, hex("#ffffff"), 1); });
+    escrever(texto, { font: "Tahoma-Bold", size: 42, color: hex("#1d1d1d"), y: 96 });
+    const caixa = $.NSBezierPath.bezierPathWithRect($.NSMakeRect(36, 50, 184, 22)); fill(caixa, hex("#ffffff")); stroke(caixa, hex("#7d786d"), 2);
+    const n = 14, on = Math.max(1, Math.round(frac * n)), cor = bytes > 20e9 ? "#d22222" : "#f07c1a";
+    for (let i = 0; i < on; i++) gradFill($.NSBezierPath.bezierPathWithRect($.NSMakeRect(39 + i * 12.8, 53, 11, 16)), hex("#b85a0a"), hex(cor), 90);
+  },
+};
+
+const desenhar = (modelo, info) => {
+  const img = $.NSImage.alloc.initWithSize($.NSMakeSize(256, 256));
+  img.lockFocus;
+  (ESTILOS[modelo] || ESTILOS.hitech)(info);
+  img.unlockFocus;
+  return img;
+};
+
+function run(argv) {
+  const ws = $.NSWorkspace.sharedWorkspace;
+  const pastas = listarPastas();
+  if (argv.indexOf("--reset") >= 0) {
+    pastas.forEach((p) => ws.setIconForFileOptions(null, p.path, 0));
+    gravarArquivo(CACHE, "{}");
+    return `Ícones originais restaurados em ${pastas.length} pastas.`;
+  }
+  const tema = lerArquivo(HOME + "/.hitech-hud-theme").trim() || "cyber";
+  const modelo = lerArquivo(HOME + "/.hitech-hud-model").trim() || "hitech";
+  const pal = PALETAS[tema] || PALETAS.cyber;
+  let cache = {};
+  try { cache = JSON.parse(lerArquivo(CACHE) || "{}"); } catch (e) {}
+  const novo = {};
+  let mudou = 0;
+  pastas.forEach((p) => {
+    const texto = formatar(p.kb);
+    const sub = `${String(p.itens).replace(/\B(?=(\d{3})+(?!\d))/g, ".")} ${p.itens === 1 ? "item" : "itens"}`;
+    const chave = `${texto}|${sub}|${modelo}|${modelo === "hitech" ? tema : ""}`;
+    novo[p.path] = chave;
+    if (cache[p.path] === chave && argv.indexOf("--force") < 0) return;
+    const bytes = p.kb * 1024;
+    const frac = Math.min(1, Math.max(0.04, (Math.log10(Math.max(1e6, bytes)) - 6) / (Math.log10(2e11) - 6)));
+    ws.setIconForFileOptions(desenhar(modelo, { texto, sub, frac, bytes, pal }), p.path, 0);
+    mudou++;
+  });
+  gravarArquivo(CACHE, JSON.stringify(novo));
+  return `${pastas.length} pastas na Mesa · ${mudou} ícones atualizados (modelo ${modelo}${modelo === "hitech" ? ", cores " + tema : ""}).`;
+}
